@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Agent } from "@earendil-works/pi-durable";
 import { openRuntime, type AppRuntime } from "../src/harness.ts";
+import { jobInputSchema } from "../src/job-input.ts";
 import { createJobInCommit, findJobConversation, jobOptionsOf } from "../src/jobs.ts";
 
 function testPaths(codemode: boolean): { store: string; config: string } {
@@ -27,13 +28,27 @@ async function jobAgent(runtime: AppRuntime, brief: string): Promise<{ agent: Ag
 
 const names = (agent: Agent) => agent.tools.map((tool) => tool.name);
 
-test("main and jobs both get the codemode tool from the runtime", async () => {
+test("main and jobs both get the codemode tool from the runtime", async (t) => {
 	const { store, config } = testPaths(true);
 	const runtime = await openRuntime({ storePath: store, configPath: config, provider: "faux", withMcp: false });
+
+	t.after(() => runtime.close());
 
 	// Main stays a coordinator: a script can only call the tools its own conversation has.
 	const main = await runtime.root.agent(runtime.context);
 	assert.deepEqual(names(main), ["task", "fork", "reminder", "codemode"]);
+	const section = runtime.codemodeExtension!.sections!.find((section) => section.key === "codemode")!;
+	const prompt = (await section.render({ conversationId: runtime.root.id, agent: main, env: undefined, shown: {}, read: runtime.harness }, runtime.context))!;
+	assert.equal((prompt.match(/@minLength 1 @maxLength 65536/g) ?? []).length, 2);
+	const offeredTask = main.tools.find((tool) => tool.name === "task")!;
+	const callableTask = main.callable.find((tool) => tool.name === "task")!;
+	assert.deepEqual(offeredTask.parameters, callableTask.parameters);
+	for (const name of ["task", "fork"]) {
+		const schema = main.tools.find((tool) => tool.name === name)!.parameters as { properties: Record<string, unknown> };
+		assert.deepEqual(schema.properties.brief, jobInputSchema);
+	}
+	// Fork's existing model-only authority is unchanged.
+	assert.ok(!main.callable.some((tool) => tool.name === "fork"));
 
 	const job = await jobAgent(runtime, "check the wiring");
 	assert.ok(names(job.agent).includes("codemode"));
@@ -43,7 +58,6 @@ test("main and jobs both get the codemode tool from the runtime", async () => {
 
 	await runtime.harness.abortTask(job.taskId, runtime.context);
 	await runtime.harness.waitForTask(job.taskId, runtime.context);
-	await runtime.close();
 });
 
 test("turning codemode off leaves main with only its coordinator tools", async () => {

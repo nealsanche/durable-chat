@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -42,6 +42,17 @@ test("the published archive installs built JavaScript and both binaries run dura
 		const metadata = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
 		assert.deepEqual(metadata.bin, { dchat: "./dist/cli.js", "durable-chat": "./dist/cli.js" });
 		assert.equal(metadata.license, "MIT");
+		const { MAX_JOB_INPUT_CHARS, normalizeBrief } = await import(pathToFileURL(join(installed, "dist/job-input.js")).href);
+		const { createTaskExtension } = await import(pathToFileURL(join(installed, "dist/tool.js")).href);
+		assert.equal(MAX_JOB_INPUT_CHARS, 65_536);
+		const longBrief = "🎧".repeat(MAX_JOB_INPUT_CHARS);
+		assert.equal(normalizeBrief(longBrief), longBrief);
+		assert.throws(() => normalizeBrief(longBrief + "!"), /65536/);
+		const tools = createTaskExtension({ model: { provider: "faux", modelId: "faux-1" }, jobExtensions: [], cwd: dir, jobOptions: { maxTurns: 20, thinkingLevel: "off" } }).tools;
+		for (const tool of tools) {
+			assert.equal(tool.parameters.properties.brief.maxLength, MAX_JOB_INPUT_CHARS);
+			if (tool.name === "task") assert.equal(tool.parameters.properties.message.maxLength, MAX_JOB_INPUT_CHARS);
+		}
 		assert.ok(!existsSync(join(installed, "src")));
 		assert.ok(!existsSync(join(installed, "node_modules", "typescript")));
 		assert.match(readFileSync(join(installed, "LICENSES", "pi-MIT.txt"), "utf8"), /Copyright \(c\) 2025 Mario Zechner/);
