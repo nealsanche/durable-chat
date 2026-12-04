@@ -8,6 +8,7 @@ import { selectForkSource } from "./forks.ts";
 import { planWorkspace } from "./workspaces.ts";
 import { JobTags, normalizeTags, resolveTaggedSource, setJobTags, taggedJob } from "./tags.ts";
 
+import { jobInputSchema } from "./job-input.ts";
 import { formatResultPage, resultPageSchema } from "./result-pages.ts";
 
 function textReply(text: string, isError = false) {
@@ -53,8 +54,8 @@ export function createTaskExtension(options: {
 			"stay responsive and wait for its normal completion notice.",
 		parameters: obj({
 			action: oneOf(["create", "list", "show", "result", "tag", "steer"]),
-			brief: opt(str({ minLength: 1, maxLength: 4000 })),
-			message: opt(str({ minLength: 1, maxLength: 4000 })),
+			brief: opt(jobInputSchema),
+			message: opt(jobInputSchema),
 			id: opt(str({ pattern: "^[0-9]+$" })),
 			tags: opt(tagsSchema),
 			page: opt(int({ minimum: 1, description: "Completed result page, starting at 1; only for result." })),
@@ -171,7 +172,7 @@ export function createTaskExtension(options: {
 			"The active session model is used for every job. Completion notices arrive automatically; do not poll.",
 		parameters: obj({
 			source: str({ pattern: "^(main|[1-9][0-9]*|tag:[A-Za-z0-9][A-Za-z0-9._-]{0,47})$" }),
-			brief: str({ minLength: 1, maxLength: 4000 }),
+			brief: jobInputSchema,
 			workspace: opt(oneOf(["shared", "worktree"])),
 			tags: opt(tagsSchema),
 		}),

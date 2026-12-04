@@ -897,6 +897,19 @@ available. If that entry is gone and only a known truncated legacy tail remains,
 that limitation instead of presenting the tail as a complete response. CLI/TUI transcript and detail
 views remain separate inspection surfaces; their presentation previews are not the paging source.
 
+### Job input limits
+
+Task creation and fork briefs, steering messages, and direct job follow-ups use the shared
+schema in [`src/job-input.ts`](src/job-input.ts). Its bounded limit counts Unicode code points
+(as JSON Schema does), not UTF-16 units or UTF-8 bytes. Longer instructions are accepted in
+full up to that limit; over-limit inputs fail explicitly rather than being truncated. Existing
+outer-whitespace normalization still applies. Reminder and handoff field limits are separate.
+
+Tool JSON schemas and codemode prompt declarations are generated from the same schema at
+runtime; there are no checked-in bindings to regenerate. An already running session needs a
+normal deployment/restart to load the updated contract. This does not change provider context
+windows or guarantee that every model can process a maximum-sized brief plus inherited history.
+
 ## Context forks (main-only)
 
 Ask main to investigate once, then fork the prepared scout into independently briefed variants. Main's

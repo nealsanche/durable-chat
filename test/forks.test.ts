@@ -15,6 +15,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { applyStartupJobModel, createJobInCommit, findJobConversation, MAIN_INSTRUCTIONS, scanJobs } from "../src/jobs.ts";
+import { MAX_JOB_INPUT_CHARS } from "../src/job-input.ts";
 import { JobHandoffDoc, JobLink, JobTask } from "../src/tasks.ts";
 import { JobHandoffTools } from "../src/handoff.ts";
 import { createTaskExtension } from "../src/tool.ts";
@@ -313,6 +314,7 @@ test("workspace setup failure reports to main before any worker request or file 
 
 // Draft-only steering tests cannot prove main has a model-callable control or stays responsive.
 test("main can steer a running job and answer before the worker consumes the new direction", { timeout: 10_000 }, async (t) => {
+	const direction = "🎧".repeat(MAX_JOB_INPUT_CHARS - 1) + "!";
 	const workerReady = Promise.withResolvers<void>();
 	const releaseWorker = Promise.withResolvers<void>();
 	t.after(() => releaseWorker.resolve());
@@ -324,9 +326,9 @@ test("main can steer a running job and answer before the worker consumes the new
 			await releaseWorker.promise;
 			return fauxAssistantMessage("Initial work complete.");
 		}
-		if (input === "use the corrected scope") return fauxAssistantMessage("Finished using the corrected scope.");
+		if (input === direction) return fauxAssistantMessage("Finished using the corrected scope.");
 		if (input === "redirect the worker") {
-			if (messages.at(-1)?.role !== "toolResult") return fauxAssistantMessage(fauxToolCall("task", { action: "steer", id: String(workerId), message: "use the corrected scope" }), { stopReason: "toolUse" });
+			if (messages.at(-1)?.role !== "toolResult") return fauxAssistantMessage(fauxToolCall("task", { action: "steer", id: String(workerId), message: direction }), { stopReason: "toolUse" });
 			assert.equal(messages.at(-1)?.role === "toolResult" && messages.at(-1)?.isError, false);
 			assert.match(JSON.stringify(messages.at(-1)?.content), /steering.*queued|queued.*steering/i);
 			return fauxAssistantMessage("Steering queued; the job is still running.");
@@ -346,11 +348,12 @@ test("main can steer a running job and answer before the worker consumes the new
 	if (receipt.state.outcome.status === "completed") assert.match(receipt.state.outcome.result.answer ?? "", /corrected scope/);
 	const worker = (await findJobConversation(harness, workerId, context))!;
 	const entries = (await worker.entries({ order: "ascending" }, 100, undefined, context)).items;
-	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("use the corrected scope")).length, 1);
+	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && latestUser(entry.model ?? []) === direction).length, 1);
 	assert.match(JSON.stringify((await root.entries({ order: "ascending" }, 100, undefined, context)).items), /corrected scope/);
 });
 
 test("main steering survives a restart during worker tool execution without duplicate input", { timeout: 10_000 }, async (t) => {
+	const direction = `Corrected scope:\n${"Preserve every requirement and verify the result.\n".repeat(260)}END`;
 	const entered = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	t.after(() => release.resolve());
@@ -375,8 +378,8 @@ test("main steering survives a restart during worker tool execution without dupl
 	const env = await fixture(t, ({ messages }) => {
 		const input = latestUser(messages);
 		if (input === "original work") return fauxAssistantMessage(fauxToolCall("controlled_work", {}), { stopReason: "toolUse" });
-		if (input === "use the corrected scope") return fauxAssistantMessage("Finished using the corrected scope.");
-		if (input === "redirect the worker" && messages.at(-1)?.role !== "toolResult") return fauxAssistantMessage(fauxToolCall("task", { action: "steer", id: String(workerId), message: "use the corrected scope" }), { stopReason: "toolUse" });
+		if (input === direction) return fauxAssistantMessage("Finished using the corrected scope.");
+		if (input === "redirect the worker" && messages.at(-1)?.role !== "toolResult") return fauxAssistantMessage(fauxToolCall("task", { action: "steer", id: String(workerId), message: direction }), { stopReason: "toolUse" });
 		return fauxAssistantMessage("Steering queued.");
 	}, [heldWork]);
 	const { harness, root, model, jobExtensions } = env.session;
@@ -385,6 +388,7 @@ test("main steering survives a restart during worker tool execution without dupl
 	harness.resume();
 	await entered.promise;
 	assert.equal((await submit(root, "redirect the worker")).status, "done");
+	assert.equal((await harness.snapshot(JobLink, started.taskId, context))?.steering?.message, direction);
 	await env.session.close();
 	const reopened = await env.open();
 	const receipt = await reopened.harness.waitForTask(started.taskId, context);
@@ -393,7 +397,7 @@ test("main steering survives a restart during worker tool execution without dupl
 	assert.equal(attempts, 2);
 	const worker = (await findJobConversation(reopened.harness, workerId, context))!;
 	const entries = (await worker.entries({ order: "ascending" }, 100, undefined, context)).items;
-	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("use the corrected scope")).length, 1);
+	assert.equal(entries.filter((entry) => entry.kind === "pi.user" && latestUser(entry.model ?? []) === direction).length, 1);
 });
 
 test("main steering rejects invalid targets and idle or finished jobs without starting work", async (t) => {
@@ -484,7 +488,7 @@ for (const followUp of [false, true]) {
 			dashboard.render(160);
 			await dashboard.handleInput("\t");
 			await dashboard.handleInput("\r"); // Pin + composer, with no extra Tab needed.
-			const marker = "late direction\nkeep this formatting";
+			const marker = `late direction\n${"keep this formatting 🎧\n".repeat(550)}END`;
 			await dashboard.handleInput(marker);
 			await dashboard.handleInput(followUp ? "\x1b[13;10u" : "\r"); // Admission returns while the tool is held.
 			if (followUp) {
@@ -523,3 +527,100 @@ for (const followUp of [false, true]) {
 		} finally { await dashboard.stop(); }
 	});
 }
+
+// These exercise the model-facing validator and SQLite records, not just draft helpers.
+for (const action of ["create", "fork"] as const) {
+	test(`${action} accepts long briefs intact in worker prompts and rehydrated task records`, async (t) => {
+		const briefs = [
+			"a".repeat(4000), "b".repeat(4001),
+			`Requirements:\n${"Keep every requirement, indentation, and Unicode 🎧.\n".repeat(250)}END`,
+			"🎧".repeat(MAX_JOB_INPUT_CHARS),
+		];
+		const received: string[] = [];
+		const env = await fixture(t, ({ messages }) => {
+			const input = latestUser(messages);
+			const index = briefs.findIndex((_, i) => input === `dispatch ${i}`);
+			if (index >= 0 && messages.at(-1)?.role !== "toolResult") {
+				return fauxAssistantMessage(fauxToolCall(action === "fork" ? "fork" : "task", action === "fork"
+					? { source: "main", brief: briefs[index], workspace: "shared" }
+					: { action: "create", brief: briefs[index] }), { stopReason: "toolUse" });
+			}
+			if (briefs.includes(input)) received.push(input);
+			return fauxAssistantMessage("Received intact.");
+		});
+		await submit(env.session.root, "prime main context");
+		for (let index = 0; index < briefs.length; index++) {
+			await submit(env.session.root, `dispatch ${index}`);
+			const jobs = await scanJobs(env.session.harness, context);
+			assert.equal(jobs.length, index + 1);
+			const job = jobs.find((job) => (job.input as { brief: string }).brief === briefs[index])!;
+			assert.ok(job);
+			assert.equal((await env.session.harness.waitForTask(job.id, context)).state.outcome.status, "completed");
+		}
+		assert.deepEqual(received, briefs);
+		await env.session.close();
+		const reopened = await env.open();
+		for (const job of await scanJobs(reopened.harness, context)) {
+			const brief = (job.input as { brief: string }).brief;
+			assert.ok(briefs.includes(brief));
+			const worker = (await findJobConversation(reopened.harness, Number(job.id), context))!;
+			const entries = (await worker.entries({ order: "ascending" }, 100, undefined, context)).items;
+			const ownUsers = entries.filter((entry) => entry.conversationId === worker.id && entry.kind === "pi.user");
+			assert.deepEqual(ownUsers.map((entry) => latestUser(entry.model ?? [])), [brief]);
+			if (job.state.status === "terminal" && job.state.outcome.status === "completed") {
+				assert.equal((job.state.outcome.result as { brief: string }).brief, brief);
+			}
+		}
+	});
+}
+
+test("pending long task and fork briefs survive restart before their first worker prompt", async (t) => {
+	const briefs = ["pending task\n" + "x".repeat(12_000), "🎧".repeat(MAX_JOB_INPUT_CHARS)];
+	const received: string[] = [];
+	const env = await fixture(t, ({ messages }) => {
+		const input = latestUser(messages);
+		if (briefs.includes(input)) received.push(input);
+		return fauxAssistantMessage("Received intact.");
+	});
+	await submit(env.session.root, "prime");
+	const origin = await env.session.root.commit((tx) => selectForkSource(tx, "main"), context);
+	await env.session.close();
+	const paused = await env.open();
+	const ids = [];
+	for (const [index, brief] of briefs.entries()) {
+		const started = await paused.root.commit((tx) => createJobInCommit(tx, brief, paused.model, paused.jobExtensions, env.repo, {
+			maxTurns: 20, thinkingLevel: "off", ...(index === 1 ? { fork: origin } : {}),
+		}), context);
+		ids.push(started.taskId);
+	}
+	assert.deepEqual(received, []);
+	await paused.close();
+	const reopened = await env.open();
+	for (const [index, id] of ids.entries()) {
+		const record = (await reopened.harness.getTask(id, context))!;
+		assert.equal((record.input as { brief: string }).brief, briefs[index]);
+		assert.equal((await reopened.harness.waitForTask(id, context)).state.outcome.status, "completed");
+	}
+	assert.deepEqual(received, briefs);
+});
+
+test("handoff successor preserves the complete bounded summary and continuation instead of truncating", async (t) => {
+	const brief = "b".repeat(2000);
+	const summary = "s".repeat(4000);
+	let successorInput = "";
+	const env = await fixture(t, ({ messages }) => {
+		const input = latestUser(messages);
+		if (input === "handoff once") return fauxAssistantMessage(fauxToolCall("handoff", { target: "job", brief, summary }), { stopReason: "toolUse" });
+		successorInput = input;
+		return fauxAssistantMessage("Successor received the full assignment.");
+	});
+	const { root, harness, model, jobExtensions } = env.session;
+	const started = await root.commit((tx) => createJobInCommit(tx, "handoff once", model, jobExtensions, env.repo, { maxTurns: 20, thinkingLevel: "off" }), context);
+	const first = await harness.waitForTask(started.taskId, context);
+	assert.equal(first.state.outcome.status, "completed");
+	const successor = (await scanJobs(harness, context)).find((job) => Number(job.id) !== Number(started.taskId))!;
+	assert.ok(successor);
+	assert.equal((await harness.waitForTask(successor.id, context)).state.outcome.status, "completed");
+	assert.equal(successorInput, `Handoff from job #${started.taskId}.\n\nVerified progress:\n${summary}\n\nNext brief:\n${brief}`);
+	assert.equal((successor.input as { brief: string }).brief, successorInput);
+});

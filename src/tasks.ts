@@ -8,7 +8,6 @@ import { formatResultPage, resultPage } from "./result-pages.ts";
 import { answerTextOfEntry, completeAnswer } from "./job-answers.ts";
 
 export const JOB_KIND = "durable-chat.job";
-export const MAX_BRIEF_CHARS = 4000;
 export const HANDOFF_MAX_DEPTH = 8;
 
 export const JOB_INSTRUCTIONS = [
@@ -184,8 +183,7 @@ async function handoffOf(
 }
 
 function successorBrief(taskId: number, brief: string, summary: string): string {
-	const text = `Handoff from job #${taskId}.\n\nVerified progress:\n${summary}\n\nNext brief:\n${brief}`;
-	return text.length <= MAX_BRIEF_CHARS ? text : `${text.slice(0, MAX_BRIEF_CHARS - 1)}…`;
+	return `Handoff from job #${taskId}.\n\nVerified progress:\n${summary}\n\nNext brief:\n${brief}`;
 }
 
 export const JobTask = defineTask<JobInput, JobState, JobResult>({
